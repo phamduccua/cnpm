@@ -1,0 +1,65 @@
+server:
+  port: 8080
+spring:
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 20MB
+  data:
+    redis:
+      host: localhost
+      port: 6379
+
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://localhost:3306/ltw?sessionVariables=sort_buffer_size=67108864}
+    username: ${SPRING_DATASOURCE_USERNAME:root}
+    password: ${SPRING_DATASOURCE_PASSWORD:16042005}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  jpa:
+    open-in-view: true
+    show-sql: true
+    hibernate:
+      ddl-auto: update
+      naming:
+        physical-strategy: org.hibernate.boot.model.naming.PhysicalNamingStrategyStandardImpl
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.MySQL8Dialect
+        format-sql: true
+  mail:
+    host: smtp.gmail.com
+    port: 587
+    username: siuduongminh@gmail.com
+    password: "rckk sogp lvyc ezcf"
+    properties:
+      mail:
+        smtp:
+          auth: true
+          starttls:
+            enable: true
+    config:
+      import: "optional:file:.env[.properties]"
+
+  kafka:
+    bootstrap-servers: localhost:9092
+
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+
+      consumer:
+        group-id: graph-rag-consumers
+        auto-offset-reset: earliest
+        key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+        value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+        properties:
+          spring.json.trusted.packages: "*"
+jwt:
+  expiration: 2592000
+  secretKey: 2aATAiGKfFasIR0ppV8kwBTHbXQSjB7Vzb0zq0rId4Q=
+#fileUpload:
+#  rootPath: C:\Users\84833\Desktop\uploads
+google:
+  client-id: 874181685522-4g21tm9ojvo7rpkh64vvllvrpp36hcbs.apps.googleusercontent.com
+
+

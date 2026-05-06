@@ -1,0 +1,214 @@
+version: '3.8'
+
+services:
+
+  neo4j:
+    image: neo4j:latest
+    container_name: neo4j-graphrag
+    restart: unless-stopped
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    environment:
+      - NEO4J_AUTH=${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-password}
+      - NEO4J_PLUGINS=["apoc"]
+      - NEO4J_apoc_export_file_enabled=true
+      - NEO4J_apoc_import_file_enabled=true
+      - NEO4J_apoc_import_file_use__neo4j__config=true
+      - NEO4J_dbms_security_procedures_unrestricted=apoc.*
+    volumes:
+      - ./neo4j_data/data:/data
+      - ./neo4j_data/logs:/logs
+      - ./neo4j_data/import:/var/lib/neo4j/import
+      - ./neo4j_data/plugins:/plugins
+    networks:
+      - lt_web_net
+    healthcheck:
+      test: [ "CMD-SHELL", "wget -qO- http://localhost:7474 || exit 1" ]
+      interval: 20s
+      timeout: 10s
+      retries: 5
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: zookeeper
+    restart: unless-stopped
+    ports:
+      - "2181:2181"
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    networks:
+      - lt_web_net
+    healthcheck:
+      test: [ "CMD-SHELL", "zookeeper-shell localhost:2181 ls / || exit 1" ]
+      interval: 20s
+      timeout: 10s
+      retries: 5
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: kafka
+    restart: unless-stopped
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,PLAINTEXT_HOST://0.0.0.0:9092
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    networks:
+      - lt_web_net
+    healthcheck:
+      test: [ "CMD-SHELL", "kafka-topics --bootstrap-server localhost:9092 --list" ]
+      interval: 20s
+      timeout: 10s
+      retries: 5
+  mysql:
+    image: mysql:8.0
+    container_name: mysql-db
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-password}
+      MYSQL_DATABASE: ${DB_NAME:-lt_web}
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./sql:/docker-entrypoint-initdb.d
+    networks:
+      - lt_web_net
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    healthcheck:
+      test: [ "CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${DB_PASSWORD:-password}" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  graph-rag-api:
+    build:
+      context: ./graph_rag
+      dockerfile: Dockerfile
+    container_name: graph-rag-api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    depends_on:
+      neo4j:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      - NEO4J_URI=bolt://neo4j:7687
+      - NEO4J_USER=${NEO4J_USER:-neo4j}
+      - NEO4J_PASSWORD=${NEO4J_PASSWORD:-password}
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+      - KAFKA_TOPIC_PDF=${KAFKA_TOPIC_PDF:-chatbot-ingestion}
+      - KAFKA_GROUP_ID=${KAFKA_GROUP_ID:-graph-rag-consumers}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
+      - OPENAI_TEMPERATURE=${OPENAI_TEMPERATURE:-0}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-text-embedding-3-small}
+      - VECTOR_INDEX_NAME=${VECTOR_INDEX_NAME:-legal_vectors}
+      - VECTOR_TOP_K=${VECTOR_TOP_K:-5}
+    networks:
+      - lt_web_net
+
+  graph-rag-consumer:
+    build:
+      context: ./graph_rag
+      dockerfile: Dockerfile
+    container_name: graph-rag-consumer
+    restart: unless-stopped
+    command: [ "python", "kafka_consumer.py" ]
+    depends_on:
+      neo4j:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      - NEO4J_URI=bolt://neo4j:7687
+      - NEO4J_USER=${NEO4J_USER:-neo4j}
+      - NEO4J_PASSWORD=${NEO4J_PASSWORD:-password}
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+      - KAFKA_TOPIC_PDF=${KAFKA_TOPIC_PDF:-chatbot-ingestion}
+      - KAFKA_GROUP_ID=${KAFKA_GROUP_ID:-graph-rag-consumers}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
+      - OPENAI_TEMPERATURE=${OPENAI_TEMPERATURE:-0}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-text-embedding-3-small}
+    networks:
+      - lt_web_net
+
+  back-end:
+    build:
+      context: ./back_end_api
+      dockerfile: Dockerfile
+    container_name: back-end-api
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      - SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/${DB_NAME:-lt_web}?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true
+      - SPRING_DATASOURCE_USERNAME=${DB_USERNAME:-ltuser}
+      - SPRING_DATASOURCE_PASSWORD=${DB_PASSWORD:-password}
+      - SPRING_DATA_REDIS_HOST=${REDIS_HOST:-host.docker.internal}
+      - SPRING_DATA_REDIS_PORT=${REDIS_PORT:-6379}
+      - SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+      - GRAPH_RAG_BASE_URL=http://graph-rag-api:8000
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - lt_web_net
+  front-end:
+    build:
+      context: ./front_end
+      dockerfile: Dockerfile
+    container_name: front-end
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    depends_on:
+      - back-end
+    environment:
+      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:8080}
+      - NEXT_PUBLIC_GRAPH_RAG_URL=${NEXT_PUBLIC_GRAPH_RAG_URL:-http://localhost:8000}
+    networks:
+      - lt_web_net
+
+  front-end-admin:
+    build:
+      context: ./front_end_admin
+      dockerfile: Dockerfile
+    container_name: front-end-admin
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    depends_on:
+      - back-end
+    environment:
+      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:8080}
+      - PORT=3001
+    networks:
+      - lt_web_net
+networks:
+  lt_web_net:
+    driver: bridge
+
+volumes:
+  neo4j_data:
+  mysql_data:

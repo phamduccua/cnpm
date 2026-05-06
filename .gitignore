@@ -1,0 +1,4 @@
+neo4j_data/
+graph_rag/config.py
+graph_rag/__pycache__/
+.env*
